@@ -1,7 +1,9 @@
-import type { ArchivedContext, Entry, Mode, Settings } from './types';
+import type { ArchivedContext, Entry, Message, Mode, Settings, SyncChange, SyncStore } from './types';
 
 export const ENTRIES_KEY = 'little-days.entries.v1';
 export const SETTINGS_KEY = 'little-days.settings.v1';
+export const SYNC_STORE_KEY = 'little-days.sync.v1';
+export const ONEDRIVE_CLIENT_KEY = 'little-days.onedrive-client.v1';
 export const defaultSettings: Settings = { provider: 'deepseek', memoryDays: 0, rememberKeys: false, keys: { deepseek: '', minimax: '' } };
 
 export function validMemoryDays(value: unknown): value is number {
@@ -40,7 +42,7 @@ export function createEntry(entries: Entry[], mode: Mode, now = new Date()): Ent
   };
 }
 
-function validateEntries(value: unknown): Entry[] {
+export function validateEntries(value: unknown): Entry[] {
   if (!Array.isArray(value)) throw new Error('日记文件格式无效。');
   const ids = new Set<string>();
   const days = new Set<string>();
@@ -58,7 +60,17 @@ function validateEntries(value: unknown): Entry[] {
     ids.add(e.id);
     if (e.mode === 'daily') days.add(e.date);
   }
-  return value as Entry[];
+  // Project known journal fields: imports and cloud files cannot smuggle settings or keys.
+  return value.map(e => ({
+    id: e.id, mode: e.mode, date: e.date, title: e.title, createdAt: e.createdAt,
+    updatedAt: e.updatedAt, archived: e.archived, summary: e.summary, draft: e.draft,
+    messages: e.messages.map((m: Message) => {
+      const message: Message = { id: m.id, role: m.role, content: m.content };
+      for (const key of ['english', 'explanation', 'chinese'] as const) if (m[key] !== undefined) message[key] = m[key];
+      if (m.translation !== undefined) message.translation = m.translation;
+      return message;
+    }),
+  }));
 }
 
 export function readEntries(storage: Pick<Storage, 'getItem'>): Entry[] {
@@ -69,9 +81,62 @@ export function readEntries(storage: Pick<Storage, 'getItem'>): Entry[] {
 }
 
 export function saveEntries(storage: Pick<Storage, 'setItem'>, entries: Entry[]): void {
-  validateEntries(entries);
-  try { storage.setItem(ENTRIES_KEY, JSON.stringify(entries)); }
+  const safe = validateEntries(entries);
+  try { storage.setItem(ENTRIES_KEY, JSON.stringify(safe)); }
   catch { throw new Error('浏览器保存失败，可能空间不足或禁用了本地存储。当前内容仍在页面中，请立即导出备份，不要刷新。'); }
+}
+
+export function entryKey(entry: Entry): string {
+  return entry.mode === 'daily' ? `daily:${entry.date}` : `memory:${entry.id}`;
+}
+
+export function validateChange(value: unknown): SyncChange {
+  const c = value as Partial<SyncChange> | null;
+  if (!c || c.version !== 1 || typeof c.id !== 'string' || !/^[a-f0-9-]{36}$/.test(c.id) ||
+    typeof c.key !== 'string' || !/^(daily:\d{4}-\d{2}-\d{2}|memory:.+)$/.test(c.key) ||
+    typeof c.modifiedAt !== 'string' || !Number.isFinite(Date.parse(c.modifiedAt)) ||
+    (c.kind !== 'put' && c.kind !== 'delete')) throw new Error('云端同步文件格式无效，已保留本地日记。');
+  const modifiedAt = new Date(c.modifiedAt).toISOString();
+  if (c.kind === 'delete') return { version: 1, id: c.id, key: c.key, modifiedAt, kind: 'delete' };
+  const entry = validateEntries([c.entry])[0];
+  if (entryKey(entry) !== c.key || new Date(entry.updatedAt).toISOString() !== modifiedAt) throw new Error('云端日记身份或修改时间不一致。');
+  return { version: 1, id: c.id, key: c.key, modifiedAt, kind: 'put', entry };
+}
+
+function validateSyncStore(value: unknown): SyncStore {
+  const s = value as SyncStore;
+  if (!s || s.version !== 1 || (s.activeAccount !== null && typeof s.activeAccount !== 'string') ||
+    !s.accounts || typeof s.accounts !== 'object' || Array.isArray(s.accounts)) throw new Error('同步存储格式无效。');
+  const accounts: SyncStore['accounts'] = {};
+  for (const [id, p] of Object.entries(s.accounts)) {
+    if (!id || ['__proto__', 'constructor', 'prototype'].includes(id) || !p || typeof p.label !== 'string' ||
+      !p.state || !Array.isArray(p.state.changes) || !Array.isArray(p.state.pending) || !Array.isArray(p.state.remoteIds) ||
+      (p.state.lastSyncedAt !== null && (typeof p.state.lastSyncedAt !== 'string' || !Number.isFinite(Date.parse(p.state.lastSyncedAt))))) throw new Error('同步账户格式无效。');
+    const changes = p.state.changes.map(validateChange);
+    const ids = new Set(changes.map(c => c.id));
+    if (ids.size !== changes.length || p.state.pending.some(id => typeof id !== 'string' || !ids.has(id)) ||
+      p.state.remoteIds.some(id => typeof id !== 'string' || !ids.has(id))) throw new Error('同步变更列表格式无效。');
+    const etags = p.state.remoteEtags ?? {};
+    if (!etags || typeof etags !== 'object' || Array.isArray(etags) ||
+      Object.entries(etags).some(([key, value]) => !p.state.remoteIds.includes(key) || typeof value !== 'string')) throw new Error('同步文件版本缓存格式无效。');
+    accounts[id] = { label: p.label, state: { changes, pending: [...new Set(p.state.pending)],
+      remoteIds: [...new Set(p.state.remoteIds)], remoteEtags: { ...etags }, lastSyncedAt: p.state.lastSyncedAt } };
+  }
+  if (s.activeAccount !== null && !Object.hasOwn(accounts, s.activeAccount)) throw new Error('同步账户不存在。');
+  return { version: 1, activeAccount: s.activeAccount, localEntries: validateEntries(s.localEntries), accounts };
+}
+
+export function readSyncStore(storage: Pick<Storage, 'getItem'>): SyncStore | null {
+  try {
+    const raw = storage.getItem(SYNC_STORE_KEY);
+    return raw === null ? null : validateSyncStore(JSON.parse(raw));
+  } catch { throw new Error('本地同步数据无法读取或已损坏。为保护不同账户的日记，已停止写入；请先导出原始同步数据。'); }
+}
+
+export function saveSyncStore(storage: Pick<Storage, 'setItem'>, store: SyncStore): void {
+  const safe = validateSyncStore(store);
+  try { storage.setItem(SYNC_STORE_KEY, JSON.stringify(safe)); }
+  catch { throw new Error('同步队列保存失败，可能本地空间不足。当前内容仍在页面中，请导出备份，不要刷新。'); }
 }
 
 export function mergeEntries(existing: Entry[], imported: unknown): Entry[] {

@@ -26,7 +26,7 @@ export default function SettingsDialog({ settings, onSave, onClose }: { settings
         <label className="checkbox-row"><input type="checkbox" checked={value.rememberKeys} onChange={e => setValue({ ...value, rememberKeys: e.target.checked })} /><span>在此浏览器记住 API 密钥</span></label>
         <p className="small muted">默认仅保留在当前页面内存中，刷新后需重新填写。勾选后密钥将以明文保存在浏览器本地，请勿在共享设备上使用。</p>
         <div className="key-field"><label htmlFor="memory-days">日记记忆追溯天数</label><div className="key-input"><input id="memory-days" type="number" min="0" max="180" step="1" value={memoryDays} aria-describedby="memory-help memory-error" aria-invalid={!memoryValid} onChange={e => setMemoryDays(e.target.value)} /><span>天</span></div><p id="memory-help" className="small muted">0 表示关闭，最多 180 天。仅用于“记录今天”：从这篇日记日期往前追溯，只参考已归档日记的标题和正文，不读取旧原始对话。从发送第一条回答后生效，“拾起回忆”不受影响。保存后用于下一次请求。</p>{!memoryValid && <p id="memory-error" role="alert" className="small">请输入 0–180 的整数。</p>}</div>
-        <div className="privacy-note"><ShieldCheck size={19} /><p>日记只保存在你的浏览器。调用 AI 时发送当前这一篇的对话；开启日记记忆后，聊天还会发送追溯范围内已归档日记的日期、标题和正文，不发送旧原始对话。纠错和归档只使用当前篇。</p></div>
+        <div className="privacy-note"><ShieldCheck size={19} /><p>日记默认保存在浏览器；启用 OneDrive 同步后也会上传到你的账户。调用 AI 时发送当前这一篇的对话；开启日记记忆后，聊天还会发送追溯范围内已归档日记的日期、标题和正文，不发送旧原始对话。纠错和归档只使用当前篇。</p></div>
       </> : <div className="comparison">
         <p className="small muted">官方人民币定价 · 核查于 2026-11-13 · 每百万 tokens</p>
         <div className="table-wrap"><table><thead><tr><th>模型</th><th>输入 / 输出</th><th>适合此场景的设置</th></tr></thead><tbody><tr><td>DeepSeek Flash</td><td>空闲 ¥1 / ¥4<br />高峰 ¥2 / ¥8</td><td>关闭思考<br />官方 JSON 模式</td></tr><tr><td>MiniMax M3.1 Flash</td><td>¥1 / ¥4</td><td>低思考档位<br />思考无法关闭</td></tr></tbody></table></div>

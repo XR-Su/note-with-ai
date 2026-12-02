@@ -1,0 +1,14 @@
+# Simulation scaffold. Add fault-injection scenarios under each mock, e.g.:
+#   scenarios:
+#     - overrides:
+#         conditions:
+#           latency: { delay_ms: 500 }
+# Then serve it with: postman simulation run <this file>
+
+simulation: onedrive-sync
+routing: path
+mocks:
+  - name: Microsoft Graph app-folder contract subset
+    routeKey: graph
+    origin: graph.microsoft.com
+    path: ../mocks/microsoft-graph/config.yaml

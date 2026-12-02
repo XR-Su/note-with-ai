@@ -1,13 +1,20 @@
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, CircleHelp, Clock3, Feather, History, Leaf, LoaderCircle, Menu, MessageCircle, Pencil, Plus, Search, Send, Settings2, ShieldCheck, Sparkles, Sun, Trash2, Upload, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, CircleHelp, Clock3, Cloud, Feather, History, Leaf, LoaderCircle, Menu, MessageCircle, Pencil, Plus, Search, Send, Settings2, ShieldCheck, Sparkles, Sun, Trash2, Upload, X } from 'lucide-react';
 import type { AIAction, Entry, Mode, Settings } from './types';
-import { archivedContext, createEntry, ENTRIES_KEY, localDate, mergeEntries, persistSettings, readEntries, readSettings, saveEntries } from './journal';
+import { archivedContext, createEntry, ENTRIES_KEY, localDate, mergeEntries, ONEDRIVE_CLIENT_KEY, persistSettings, readEntries, readSettings, readSyncStore, saveEntries, SYNC_STORE_KEY } from './journal';
 import { providers, requestAI } from './ai';
 import SettingsDialog from './components/SettingsDialog';
+import CloudSyncDialog from './components/CloudSyncDialog';
+import { useCloudSync } from './useCloudSync';
+import { syncedEntries } from './sync';
 
 function loadInitial() {
-  try { return { entries: readEntries(localStorage), error: '', blocked: false }; }
-  catch (error) { return { entries: [] as Entry[], error: (error as Error).message, blocked: true }; }
+  try {
+    const store = readSyncStore(localStorage);
+    const entries = store ? store.activeAccount ? syncedEntries(store.accounts[store.activeAccount].state) : store.localEntries : readEntries(localStorage);
+    return { entries, store, error: '', blocked: false };
+  }
+  catch (error) { return { entries: [] as Entry[], store: null, error: (error as Error).message, blocked: true }; }
 }
 
 export default function App() {
@@ -17,6 +24,7 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [settings, setSettings] = useState(() => readSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [headerVisible, setHeaderVisible] = useState(true);
   const conversationHeader = useRef<HTMLDivElement>(null);
@@ -43,6 +51,11 @@ export default function App() {
   const writeBlocked = useRef(initial.blocked);
   const writeReady = useRef(!navigator.locks);
   const lastSaved = useRef<string | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const cloud = useCloudSync({ initialStore: initial.store, getEntries: () => entriesRef.current,
+    requireWrite, writeEntries: writeLocalEntries, canApply: () => !operation.current && !editingRef.current,
+    onAccountSwitch: () => navigate(null) });
 
   useEffect(() => {
     try { lastSaved.current = localStorage.getItem(ENTRIES_KEY); } catch { writeBlocked.current = true; }
@@ -61,7 +74,7 @@ export default function App() {
           return;
         }
         try {
-          const fresh = readEntries(localStorage);
+          const fresh = cloud.reload();
           lastSaved.current = localStorage.getItem(ENTRIES_KEY);
           entriesRef.current = fresh;
           setEntries(fresh);
@@ -124,7 +137,7 @@ export default function App() {
   useEffect(() => {
     // Another tab may have newer records; do not silently overwrite them.
     const onStorage = (e: StorageEvent) => {
-      if (e.key === ENTRIES_KEY || e.key === null) {
+      if (e.key === ENTRIES_KEY || e.key === SYNC_STORE_KEY || e.key === ONEDRIVE_CLIENT_KEY || e.key === null) {
         operation.current?.abort();
         operation.current = null;
         setBusy(false);
@@ -136,21 +149,37 @@ export default function App() {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  function commit(next: Entry[]) {
+  function requireWrite() {
+    if (writeBlocked.current) throw new Error('当前页面已停止写入，请先备份并处理顶部保存提示。');
+    if (!writeReady.current) throw new Error('正在准备浏览器写入权限，请稍后重试。');
+    if (localStorage.getItem(ENTRIES_KEY) !== lastSaved.current) {
+      writeBlocked.current = true;
+      const error = new Error('本地记录已被其他页面更改，已停止写入。请先备份当前内容，再刷新。');
+      setStorageError(error.message);
+      throw error;
+    }
+  }
+
+  function writeLocalEntries(next: Entry[]) {
+    requireWrite();
     entriesRef.current = next;
     setEntries(next);
-    if (writeBlocked.current) return;
     try {
-      if (!writeReady.current) throw new Error('正在准备浏览器写入权限，请稍后重试。');
-      if (localStorage.getItem(ENTRIES_KEY) !== lastSaved.current) {
-        writeBlocked.current = true;
-        throw new Error('本地记录已被其他页面更改，已停止写入。请先备份当前内容，再刷新。');
-      }
       saveEntries(localStorage, next);
-      lastSaved.current = JSON.stringify(next);
+      lastSaved.current = localStorage.getItem(ENTRIES_KEY);
       setStorageError('');
+    } catch (error) { setStorageError((error as Error).message); throw error; }
+  }
+
+  function commit(next: Entry[]) {
+    try {
+      cloud.persist(next);
     }
-    catch (error) { setStorageError((error as Error).message); }
+    catch (error) {
+      entriesRef.current = next;
+      setEntries(next);
+      if (!writeBlocked.current) setStorageError((error as Error).message);
+    }
   }
 
   function updateEntry(id: string, transform: (e: Entry) => Entry) {
@@ -230,12 +259,12 @@ export default function App() {
     void runAI(next, next.messages.at(-1)?.id === messageId ? 'chat' : 'correct', messageId);
   }
 
-  function exportBackup(raw = false) {
+  function exportBackup(raw = false, syncRaw = false) {
     try {
-      const content = raw ? localStorage.getItem(ENTRIES_KEY) || '[]' : JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), entries: entriesRef.current }, null, 2);
+      const content = raw ? localStorage.getItem(syncRaw ? SYNC_STORE_KEY : ENTRIES_KEY) || '[]' : JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), entries: entriesRef.current }, null, 2);
       const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
       const link = document.createElement('a');
-      link.href = url; link.download = `little-days-${localDate()}${raw ? '-raw' : ''}.json`; link.click();
+      link.href = url; link.download = `little-days-${localDate()}${syncRaw ? '-sync-raw' : raw ? '-raw' : ''}.json`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch { setNotice('无法导出，请检查浏览器文件下载及存储权限。'); }
   }
@@ -267,7 +296,7 @@ export default function App() {
     <div className="search-box"><Search size={15} /><input aria-label="搜索记录" placeholder="寻找某个小日子…" value={query} onChange={e => setQuery(e.target.value)} /></div>
     <div className="history-filters">{([['all', '全部'], ['daily', '日记'], ['memory', '回忆']] as const).map(([value, label]) => <button key={value} className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{label}</button>)}</div>
     <div className="history-list">{visibleEntries.length ? visibleEntries.map(e => <button key={e.id} className={`history-entry ${activeId === e.id ? 'active' : ''}`} onClick={() => navigate(e.id)}><span className={`entry-icon ${e.mode}`}>{e.mode === 'daily' ? <Sun size={16} /> : <History size={16} />}</span><span className="history-text"><strong>{e.title}</strong><small>{e.date.replaceAll('-', '.')}<span className={e.archived ? '' : 'in-progress'}>{e.archived ? '已归档' : '记录中'}</span></small></span></button>) : <div className="history-empty"><BookOpen size={24} strokeWidth={1.2} /><p>{query ? '没有找到这段故事' : '这里会慢慢装满你的故事'}</p><small>{query ? '试试其他关键词' : '从今天的一件小事开始吧'}</small></div>}</div>
-    <div className="sidebar-footer"><button aria-label="AI 设置" onClick={() => { setSettingsOpen(true); setSidebarOpen(false); }}><Settings2 size={17} />AI 设置<span className="model-chip">{providers[settings.provider].name}</span></button><div className="backup-buttons"><button onClick={() => exportBackup()}><ArrowDownToLine size={14} />导出备份</button><button disabled={busy} onClick={() => fileInput.current?.click()}><Upload size={14} />导入</button></div><p><ShieldCheck size={13} />只保存在这个浏览器，不自动同步</p></div>
+    <div className="sidebar-footer"><button aria-label="AI 设置" onClick={() => { setSettingsOpen(true); setSidebarOpen(false); }}><Settings2 size={17} />AI 设置<span className="model-chip">{providers[settings.provider].name}</span></button><button aria-label="云端同步" onClick={() => { setCloudOpen(true); setSidebarOpen(false); }}><Cloud size={17} />云端同步<span className="model-chip">{cloud.account ? 'OneDrive' : '未连接'}</span></button><div className="backup-buttons"><button onClick={() => exportBackup()}><ArrowDownToLine size={14} />导出备份</button><button disabled={busy} onClick={() => fileInput.current?.click()}><Upload size={14} />导入</button></div><p><ShieldCheck size={13} />{cloud.account ? '本地保存 · OneDrive 同步已启用' : '只保存在这个浏览器，云端同步可选'}</p></div>
   </>;
 
   return <div className="app-shell">
@@ -275,9 +304,9 @@ export default function App() {
     {sidebarOpen && <button className="sidebar-scrim" aria-label="关闭侧栏" onClick={() => setSidebarOpen(false)} />}
     <main className="main-panel">
       <div ref={conversationHeader} className={active ? `conversation-header${headerVisible ? '' : ' is-hidden'}` : undefined} inert={!!active && !headerVisible}>
-        <header className="topbar"><div className="topbar-left"><button className="mobile-menu icon-button" aria-label="打开记录列表" onClick={() => setSidebarOpen(true)}><Menu size={22} /></button><span className="breadcrumb">我的小日子{active && <><span>/</span>{active.mode === 'daily' ? '当天日记' : '回忆'}</>}</span></div><div className="topbar-right"><span className={`save-status ${storageError ? 'error' : ''}`}><span />{storageError ? '保存异常' : '本地保存'}</span><button className="icon-button" aria-label="打开 AI 设置" onClick={() => setSettingsOpen(true)}><Settings2 size={18} /></button></div></header>
+        <header className="topbar"><div className="topbar-left"><button className="mobile-menu icon-button" aria-label="打开记录列表" onClick={() => setSidebarOpen(true)}><Menu size={22} /></button><span className="breadcrumb">我的小日子{active && <><span>/</span>{active.mode === 'daily' ? '当天日记' : '回忆'}</>}</span></div><div className="topbar-right"><button className="cloud-status-button" aria-label="查看云端同步状态" onClick={() => setCloudOpen(true)}><Cloud size={15} /><span>{!cloud.account ? '连接云端' : cloud.status === 'syncing' ? '同步中' : cloud.status === 'login' ? '重新登录' : cloud.status === 'error' ? '同步异常' : cloud.status === 'offline' ? '离线待同步' : cloud.pending ? '待同步' : cloud.account.state.lastSyncedAt ? '已同步' : '等待同步'}</span></button><span className={`save-status ${storageError ? 'error' : ''}`}><span />{storageError ? '保存异常' : '本地保存'}</span><button className="icon-button" aria-label="打开 AI 设置" onClick={() => setSettingsOpen(true)}><Settings2 size={18} /></button></div></header>
       </div>
-      {storageError && <div role="alert" className="storage-alert">{storageError}<button onClick={() => exportBackup()}>导出当前内容</button><button onClick={() => exportBackup(true)}>导出原始存储</button></div>}
+      {storageError && <div role="alert" className="storage-alert">{storageError}<button onClick={() => exportBackup()}>导出当前内容</button><button onClick={() => exportBackup(true)}>导出原始存储</button><button onClick={() => exportBackup(true, true)}>导出原始同步数据</button></div>}
       {notice && <div role="status" className="notice">{notice}<button className="icon-button" aria-label="关闭提示" onClick={() => setNotice('')}><X size={15} /></button></div>}
       {!active ? <div className="home-content">
         <div className="date-line"><span className="little-sun"><Sun size={17} /></span>{new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}<span className="date-rule" /></div>
@@ -288,7 +317,7 @@ export default function App() {
         </div></section>
         <section className="how-it-works"><div className="how-label"><Sparkles size={17} /><span>让表达，轻松一点</span></div><div className="how-items"><div><span className="step-number">01</span><div><strong>像聊天一样记录</strong><p>一次一个问题，跟随你的节奏</p></div></div><div><span className="step-number">02</span><div><strong>中文英文，都可以</strong><p>原文下方，呈现自然的英文表达</p></div></div><div><span className="step-number">03</span><div><strong>故事，值得收藏</strong><p>生成英文总结，随时回来接着聊</p></div></div></div></section>
         {!settings.keys[settings.provider] && <button className="setup-banner" onClick={() => setSettingsOpen(true)}><span><CircleHelp size={19} /><span>第一次来？添加你自己的 API 密钥，就能开始和 AI 聊天。</span></span><strong>设置 AI<ArrowRight size={15} /></strong></button>}
-        <footer className="home-footer"><Feather size={14} /><span>Not every day is special. But every day is yours.</span><span className="footer-local"><ShieldCheck size={13} />你的故事，只保存在你的浏览器</span></footer>
+        <footer className="home-footer"><Feather size={14} /><span>Not every day is special. But every day is yours.</span><span className="footer-local"><ShieldCheck size={13} />{cloud.account ? '你的故事，本地保存并同步至 OneDrive' : '你的故事，只保存在你的浏览器'}</span></footer>
       </div> : <div className="entry-page">
         <div className="entry-heading"><button className="back-button" onClick={() => navigate(null)}><ArrowLeft size={15} />返回</button><div className="entry-meta"><span className={`entry-tag ${active.mode}`}>{active.mode === 'daily' ? <Sun size={14} /> : <History size={14} />}{active.mode === 'daily' ? '当天日记' : '一段回忆'}</span><span>{active.date.replaceAll('-', '.')}</span><span>{active.archived ? '已归档' : '记录中'}</span></div><div className="entry-title-row"><input aria-label="记录标题" className="entry-title" value={active.title} disabled={busy} maxLength={120} onChange={e => updateEntry(active.id, current => ({ ...current, title: e.target.value }))} /><button className="icon-button delete-button" aria-label="删除整篇记录" disabled={busy} onClick={() => setDeleteId(active.id)}><Trash2 size={18} /></button></div><p className="entry-intro">{active.mode === 'daily' ? '把今天的片刻，说给未来的自己听。' : '让记忆里的那个瞬间，再清晰一点。'}<span><MessageCircle size={13} />{userCount} 次分享</span></p></div>
         {active.archived && <section className="summary-card"><div className="summary-label"><BookOpen size={17} />YOUR STORY, IN ENGLISH<span><Check size={13} />已归档</span></div><h2>{active.title}</h2><p>{active.summary}</p><button className="text-button" onClick={() => updateEntry(active.id, e => ({ ...e, archived: false, summary: '' }))}>继续这段对话<ArrowRight size={16} /></button></section>}
@@ -300,7 +329,8 @@ export default function App() {
       </div>}
     </main>
     <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={e => void importBackup(e.target.files?.[0])} />
+    {cloudOpen && <CloudSyncDialog cloud={cloud} disabled={busy || !!editing || !!storageError} onClose={() => setCloudOpen(false)} />}
     {settingsOpen && <SettingsDialog settings={settings} onSave={changeSettings} onClose={() => setSettingsOpen(false)} />}
-    <dialog ref={deleteDialog} className="delete-dialog" open={!!deleteId && !HTMLDialogElement.prototype.showModal} aria-labelledby="delete-title" onCancel={() => setDeleteId(null)}><h2 id="delete-title">删除这段故事？</h2><p>整篇对话和英文总结都会从浏览器中删除，无法撤销。你可以先导出备份。</p><div><button className="secondary" onClick={() => setDeleteId(null)}>再想想</button><button className="danger" onClick={() => { commit(entriesRef.current.filter(e => e.id !== deleteId)); if (activeId === deleteId) navigate(null); setDeleteId(null); }}>确认删除</button></div></dialog>
+    <dialog ref={deleteDialog} className="delete-dialog" open={!!deleteId && !HTMLDialogElement.prototype.showModal} aria-labelledby="delete-title" onCancel={() => setDeleteId(null)}><h2 id="delete-title">删除这段故事？</h2><p>{cloud.account ? '删除会同步到此账户的其他设备，内容保留 30 天供恢复。你也可以先导出备份。' : '整篇对话和英文总结都会从浏览器中删除，无法撤销。你可以先导出备份。'}</p><div><button className="secondary" onClick={() => setDeleteId(null)}>再想想</button><button className="danger" onClick={() => { commit(entriesRef.current.filter(e => e.id !== deleteId)); if (activeId === deleteId) navigate(null); setDeleteId(null); }}>确认删除</button></div></dialog>
   </div>;
 }

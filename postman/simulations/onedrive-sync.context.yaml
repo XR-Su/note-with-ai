@@ -1,0 +1,44 @@
+purpose:
+  stands_in_for: Microsoft Graph personal OneDrive app-folder file operations; Microsoft authentication is not simulated.
+  unblocks: Local real-HTTP verification of journal merge, mutation uploads, credential-free downloads and queued-write recovery.
+assumptions:
+  - id: app-folder-access
+    status: supported
+    claim: Microsoft documents delegated Files.ReadWrite.AppFolder access for personal accounts and the approot alias.
+    reason: Official permission and special-folder documentation support the contract; real target-account consent remains untested and the delegated permission is labelled Preview.
+    verification: Official documents reviewed on 2026-12-01 during design. No real Microsoft account was authorized in this session.
+    source: https://learn.microsoft.com/en-us/graph/permissions-reference#filesreadwriteappfolder; https://learn.microsoft.com/en-us/graph/api/drive-get-specialfolder?view=graph-rest-1.0
+    updated_at: '2026-12-01'
+  - id: browser-download-link
+    status: supported
+    claim: JavaScript callers should retrieve microsoft.graph.downloadUrl and download without a Graph Authorization header rather than follow the content API's redirect after a preflight.
+    reason: Microsoft explicitly documents the browser redirect limitation and preauthenticated download alternative.
+    verification: Download API documentation fetched and read on 2026-12-01. Local HTTP test observed metadata requests with Authorization and download requests without Authorization or cookies; real browser CORS is untested.
+    source: https://learn.microsoft.com/en-us/graph/api/driveitem-get-content?view=graph-rest-1.0; src/onedrive.ts; src/onedrive.simulation.test.ts
+    updated_at: '2026-12-01'
+  - id: retry-identical-mutation
+    status: supported
+    claim: In the tested stand-in scenarios, the client preserves a failed mutation in its queue and retries its unchanged ID and payload, while distinct edits use different filenames.
+    reason: Queue tests and real-HTTP simulation support client behavior within the exercised scenarios; they do not promise service availability or immediate listing consistency.
+    verification: On 2026-12-01 the local HTTP test passed with two independent client states, bidirectional edits, deletion propagation, 401, 429 with Retry-After 120 and successful retry. Simulation request events confirmed the changed GraphDrive path was exercised. Ambiguous write retry was separately checked by the orchestrator unit test.
+    source: src/sync.test.ts; src/onedrive.simulation.test.ts; postman/mocks/microsoft-graph/default.js
+    updated_at: '2026-12-01'
+  - id: real-graph-compatibility
+    status: unknown
+    claim: The registered personal-account application can successfully perform all implemented Graph operations from the target desktop and mobile browsers.
+    reason: No client ID or target-account authorization was available; mocks cannot establish consent, token acquisition or CORS.
+    verification: Desktop and mobile-width connection UI were inspected in the in-app browser on 2026-12-01, with no Microsoft login or real Graph transfer. Complete docs/onedrive-setup.md validation with two real devices before claiming real-provider compatibility.
+    source: docs/onedrive-setup.md; src/onedrive.ts; docs/screenshots/onedrive-sync-desktop.jpg; docs/screenshots/onedrive-sync-mobile.jpg
+    updated_at: '2026-12-01'
+  - id: published-mock-source
+    status: unknown
+    claim: A maintained verified Microsoft Graph code mock could replace this local contract subset.
+    reason: The CLI was not signed in, so the published-mock search could not retrieve results.
+    verification: On 2026-12-01 postman status was unsupported by installed CLI 1.73.0, and postman search mocks Microsoft Graph returned no authorization data. A local stateful subset was built from the official documented routes, using only synthetic test-generated records; no workspace resource was published.
+    source: postman/mocks/microsoft-graph/config.yaml; postman/mocks/microsoft-graph/default.js; docs/onedrive-sync-design.md
+    updated_at: '2026-12-01'
+fingerprints:
+  - id: onedrive-implementation-2026-12-01
+    date: '2026-12-01'
+    commit: 8d21b8183b1e86003e4579d6e69fa004534cbacf (working tree contains uncommitted OneDrive implementation)
+    cli: 1.73.0

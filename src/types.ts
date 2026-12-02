@@ -21,6 +21,31 @@ export interface Entry {
   draft: string;
   messages: Message[];
 }
+export interface SyncChange {
+  version: 1;
+  id: string;
+  key: string;
+  modifiedAt: string;
+  kind: 'put' | 'delete';
+  entry?: Entry;
+}
+export interface SyncState {
+  changes: SyncChange[];
+  pending: string[];
+  lastSyncedAt: string | null;
+  remoteIds: string[];
+  remoteEtags?: Record<string, string>;
+}
+export interface SyncProfile {
+  label: string;
+  state: SyncState;
+}
+export interface SyncStore {
+  version: 1;
+  activeAccount: string | null;
+  localEntries: Entry[];
+  accounts: Record<string, SyncProfile>;
+}
 export interface Settings {
   provider: Provider;
   memoryDays: number;

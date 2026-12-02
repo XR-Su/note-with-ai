@@ -1,0 +1,11 @@
+version: 1
+name: Microsoft Graph app-folder contract subset
+slug: microsoft-graph
+protocol: http
+port: 4510
+origin: graph.microsoft.com
+interceptRequests: true
+scenarios:
+  - name: default
+    path: ./default.js
+    default: true
