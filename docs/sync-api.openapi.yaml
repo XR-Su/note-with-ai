@@ -1,0 +1,89 @@
+openapi: 3.0.3
+info:
+  title: Little Days x-data-center sync
+  version: 2.0.0
+  description: Private snapshot synchronization. HTTPS and an explicit allowed browser origin are required for deployment.
+paths:
+  /diary-sync:
+    options:
+      summary: CORS preflight for a configured origin
+      responses:
+        '204':
+          description: Allowed origin
+        '403':
+          description: Origin denied
+    post:
+      summary: Synchronize a diary space
+      security:
+        - syncCredential: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [create, pull, push, plan, history, historySnapshot]
+                expectedVersion:
+                  type: integer
+                  minimum: 0
+                  description: Required by create and push; create uses zero.
+                operationId:
+                  type: string
+                  description: Required for writes; retry an uncertain write with the same ID and content.
+                snapshot:
+                  $ref: '#/components/schemas/Snapshot'
+                baseVersion:
+                  type: integer
+                  minimum: 0
+                  description: Last common version for plan; zero means no common version.
+                choices:
+                  type: object
+                  description: Required by plan; maps conflict keys to local or cloud.
+                  additionalProperties:
+                    type: string
+                    enum: [local, cloud]
+                version:
+                  type: integer
+                  minimum: 1
+                  description: Required by historySnapshot.
+      responses:
+        '200':
+          description: Snapshot with version, history list, or merge plan with conflicts.
+        '400':
+          description: Invalid action, version, operation, choices or snapshot.
+        '401':
+          description: Invalid credential format.
+        '403':
+          description: Origin denied.
+        '404':
+          description: Space or history version does not exist.
+        '409':
+          description: Space already exists or expected version is stale.
+        '413':
+          description: Request exceeds the route limit.
+        '503':
+          description: Storage or processing failure.
+components:
+  securitySchemes:
+    syncCredential:
+      type: http
+      scheme: bearer
+      description: System-generated ld1_ credential. Never include it in a diary backup.
+  schemas:
+    Snapshot:
+      type: object
+      required: [version, entries]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+        entries:
+          type: array
+          items:
+            type: object
+            description: Validated canonical diary entry including messages and draft.
+      description: UTF-8 JSON at most 4 MiB. Settings, API keys and sync credentials are excluded.
