@@ -1,4 +1,6 @@
-# CloudBase 日记同步后端
+# CloudBase 日记同步后端（历史）
+
+此实现已被 x-data-center 方案取代；旧服务不会自动迁移。新方案见 [同步设计](../docs/x-data-center-sync.md)。
 
 GitHub Pages 只托管前端。部署本目录对应的普通事件云函数到上海 PG 环境，并通过 HTTP 网关暴露 `/diary-sync`；函数内校验应用同步口令，无需邮箱登录。
 

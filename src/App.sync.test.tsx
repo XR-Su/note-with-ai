@@ -11,10 +11,10 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.use
 function connected() {
   const entry = { ...createEntry([], 'daily'), draft: 'Unuploaded private original' };
   saveEntries(localStorage, [entry]);
-  localStorage.setItem(SYNC_KEY, JSON.stringify({ token: `ld1_${'A'.repeat(43)}`, version: 1, dirty: true, lastSyncedAt: '' }));
+  localStorage.setItem(SYNC_KEY, JSON.stringify({ token: `ld1_${'A'.repeat(43)}`, backend: 'x-data-center', version: 1, dirty: true, lastSyncedAt: '' }));
   return entry;
 }
-it('shows startup syncing/read-only and backs up local data when the newer cloud file arrives without AI calls', async () => {
+it('shows a conflict and preserves local data when both sides have changed without AI calls', async () => {
   connected(); const requestAI = vi.spyOn(ai, 'requestAI');
   let resolve!: (r: Response) => void;
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(r => { resolve = r; })));
@@ -23,8 +23,9 @@ it('shows startup syncing/read-only and backs up local data when the newer cloud
   expect((container.querySelector('fieldset') as HTMLFieldSetElement).disabled).toBe(true);
   await act(async () => { resolve(new Response('{"version":2,"snapshot":{"version":1,"entries":[]}}')); });
   await waitFor(() => expect((container.querySelector('fieldset') as HTMLFieldSetElement).disabled).toBe(false));
-  expect(localStorage.getItem(ENTRIES_KEY)).toBe('[]');
-  expect(readSyncBackups(localStorage)[0].entries[0].draft).toBe('Unuploaded private original');
+  expect(localStorage.getItem(ENTRIES_KEY)).toContain('Unuploaded private original');
+  expect(readSyncBackups(localStorage)).toEqual([]);
+  expect(screen.getByRole('button', { name: /云端同步：本地与云端有不同内容/ })).toBeDefined();
   expect(requestAI).not.toHaveBeenCalled();
 });
 it('offers offline editing after three seconds while the startup request is pending', async () => {
@@ -60,7 +61,34 @@ it('rejects an invalid connection without saving a credential or replacing exist
   render(<App />);
   fireEvent.click(screen.getByRole('button', { name: /云端同步：未开启/ }));
   fireEvent.change(screen.getByLabelText('连接已有空间'), { target: { value: `ld1_${'A'.repeat(43)}` } });
-  fireEvent.click(screen.getByRole('button', { name: '连接并下载' }));
+  fireEvent.click(screen.getByRole('button', { name: '连接已有空间' }));
   await screen.findByRole('alert');
   expect(localStorage.getItem(SYNC_KEY)).toBeNull(); expect(localStorage.getItem(ENTRIES_KEY)).toBe(original);
+});
+
+it('lets the user inspect and resolve a conflicting entry before uploading the merge', async () => {
+  const local = connected();
+  const cloud = { ...local, draft: 'Cloud draft' };
+  let plans = 0;
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    const body = JSON.parse(String(init.body));
+    if (body.action === 'pull') return new Response(JSON.stringify({ version: 2, snapshot: { version: 1, entries: [cloud] } }));
+    if (body.action === 'plan') {
+      plans++;
+      return new Response(JSON.stringify(plans === 1
+        ? { version: 2, baseAvailable: true, conflicts: [{ key: `id:${local.id}`, reason: 'changed', local, cloud }], snapshot: null }
+        : { version: 2, baseAvailable: true, conflicts: [], snapshot: { version: 1, entries: [cloud] } }));
+    }
+    if (body.action === 'push') return new Response(JSON.stringify({ version: 3, snapshot: body.snapshot }));
+    throw new Error('Unexpected action');
+  }));
+  render(<App />);
+  const status = await screen.findByRole('button', { name: /云端同步：本地与云端有不同内容/ });
+  fireEvent.click(status);
+  fireEvent.click(screen.getByRole('button', { name: '合并日记' }));
+  await screen.findByText('同一篇日记有不同修改');
+  fireEvent.click(screen.getByRole('radio', { name: /云端：/ }));
+  fireEvent.click(screen.getByRole('button', { name: '确认合并' }));
+  await waitFor(() => expect(localStorage.getItem(ENTRIES_KEY)).toContain('Cloud draft'));
+  expect(readSyncBackups(localStorage)[0].entries[0].draft).toBe('Unuploaded private original');
 });
