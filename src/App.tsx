@@ -22,6 +22,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'keys' | 'sync'>('keys');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [headerVisible, setHeaderVisible] = useState(true);
+  const conversationHeader = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const search = useDeferredValue(query);
   const [filter, setFilter] = useState<'all' | Mode>('all');
@@ -149,6 +151,39 @@ export default function App() {
     if (!busy && !editing && syncView.message.startsWith('云端已有更新')) void sync.current?.sync();
   }, [busy, editing, syncView.message]);
 
+  useEffect(() => {
+    setHeaderVisible(true);
+    if (!active?.id) return;
+    let previousY = Math.max(0, window.scrollY);
+    let travel = 0;
+    const onScroll = () => {
+      const maxY = document.documentElement.scrollHeight - window.innerHeight;
+      const y = Math.max(0, maxY > 0 ? Math.min(window.scrollY, maxY) : window.scrollY);
+      const delta = y - previousY;
+      previousY = y;
+      if (y <= 12) {
+        travel = 0;
+        setHeaderVisible(true);
+        return;
+      }
+      if (!delta) return;
+      travel = Math.sign(delta) === Math.sign(travel) ? travel + delta : delta;
+      // Keep focused header controls reachable while typing or using the keyboard.
+      if (conversationHeader.current?.contains(document.activeElement)) {
+        travel = 0;
+        setHeaderVisible(true);
+      } else if (travel >= 24) {
+        setHeaderVisible(false);
+        travel = 0;
+      } else if (travel <= -12) {
+        setHeaderVisible(true);
+        travel = 0;
+      }
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [active?.id]);
+
   useEffect(() => { bottom.current?.scrollIntoView?.({ behavior: 'smooth', block: 'end' }); }, [activeId, active?.messages.length, busy]);
   useEffect(() => {
     if (deleteId) deleteDialog.current?.showModal?.();
@@ -226,6 +261,7 @@ export default function App() {
     const key = settings.keys[settings.provider];
     if (!key) { setSettingsOpen(true); return; }
     const controller = new AbortController();
+    const targetId = action === 'archive' ? undefined : messageId || entry.messages.at(-1)?.id;
     operation.current = controller;
     setBusy(true);
     setAIError('');
@@ -237,7 +273,6 @@ export default function App() {
       if (controller.signal.aborted || operation.current !== controller) return;
       updateEntry(entry.id, current => {
         if (action === 'archive') return { ...current, title: result.title, summary: result.summary, archived: true };
-        const targetId = messageId || entry.messages.at(-1)?.id;
         const messages = current.messages.map(m => m.id === targetId ? { ...m, english: result.english, explanation: result.explanation, translation: result.translation } : m);
         if (action === 'chat') messages.push({ id: crypto.randomUUID(), role: 'assistant', content: result.question, chinese: result.chinese });
         return { ...current, messages };
@@ -245,7 +280,7 @@ export default function App() {
     } catch (error) {
       if (operation.current === controller && !controller.signal.aborted) {
         setAIError((error as Error).message);
-        setRetry({ entryId: entry.id, action, messageId });
+        setRetry({ entryId: entry.id, action, messageId: targetId });
       }
     } finally {
       if (operation.current === controller) { operation.current = null; setBusy(false); }
@@ -302,7 +337,7 @@ export default function App() {
   const sidebar = <>
     <button className="brand" onClick={() => navigate(null)} aria-label="小日子首页"><span className="brand-mark"><Feather size={23} strokeWidth={1.6} /></span><span><strong>Little Days<span className="brand-dot">.</span></strong><small>小日子 · 用英文留住生活</small></span></button>
     <button className="new-entry" onClick={() => start('daily')}><Plus size={18} />记录今天<span>写一页新故事</span></button>
-    <nav className="sidebar-nav" aria-label="记录导航"><button className={!activeId ? 'active' : ''} onClick={() => navigate(null)}><BookOpen size={18} />我的小日子</button><button onClick={() => start('memory')}><History size={18} />拾起一段回忆<Plus size={15} className="nav-end" /></button></nav>
+    <nav className="sidebar-nav" aria-label="记录导航"><button onClick={() => start('memory')}><History size={18} />拾起一段回忆<Plus size={15} className="nav-end" /></button></nav>
     <div className="history-heading"><span>我的记录</span><span>{entries.length}</span></div>
     <div className="search-box"><Search size={15} /><input aria-label="搜索记录" placeholder="寻找某个小日子…" value={query} onChange={e => setQuery(e.target.value)} /></div>
     <div className="history-filters">{([['all', '全部'], ['daily', '日记'], ['memory', '回忆']] as const).map(([value, label]) => <button key={value} className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{label}</button>)}</div>
@@ -314,7 +349,9 @@ export default function App() {
     <aside className={`sidebar ${sidebarOpen ? 'is-open' : ''}`} aria-label="日记侧栏"><button className="mobile-close icon-button" aria-label="关闭记录列表" onClick={() => setSidebarOpen(false)}><X size={20} /></button>{sidebar}</aside>
     {sidebarOpen && <button className="sidebar-scrim" aria-label="关闭侧栏" onClick={() => setSidebarOpen(false)} />}
     <main className="main-panel">
-      <header className="topbar"><div className="topbar-left"><button className="mobile-menu icon-button" aria-label="打开记录列表" onClick={() => setSidebarOpen(true)}><Menu size={22} /></button><span className="breadcrumb">我的小日子{active && <><span>/</span>{active.mode === 'daily' ? '当天日记' : '回忆'}</>}</span></div><div className="topbar-right"><button className={`sync-status ${syncView.status}`} aria-label={`云端同步：${syncView.message}`} title={syncView.message} onClick={() => { setSettingsTab('sync'); setSettingsOpen(true); }}>{syncView.status === 'syncing' ? <LoaderCircle size={16} className="spin" /> : <Cloud size={16} />}<span>{({ disabled: '未同步', syncing: '同步中', synced: '已同步', pending: '待上传', offline: '离线', error: '同步异常', backup: '已下载' } as const)[syncView.status]}</span></button><span className={`save-status ${storageError ? 'error' : ''}`}><span />{storageError ? '保存异常' : '本地保存'}</span><button className="icon-button" aria-label="打开 AI 设置" onClick={() => { setSettingsTab('keys'); setSettingsOpen(true); }}><Settings2 size={18} /></button></div></header>
+      <div ref={conversationHeader} className={active ? `conversation-header${headerVisible ? '' : ' is-hidden'}` : undefined} inert={!!active && !headerVisible}>
+        <header className="topbar"><div className="topbar-left"><button className="mobile-menu icon-button" aria-label="打开记录列表" onClick={() => setSidebarOpen(true)}><Menu size={22} /></button><span className="breadcrumb">我的小日子{active && <><span>/</span>{active.mode === 'daily' ? '当天日记' : '回忆'}</>}</span></div><div className="topbar-right"><button className={`sync-status ${syncView.status}`} aria-label={`云端同步：${syncView.message}`} title={syncView.message} onClick={() => { setSettingsTab('sync'); setSettingsOpen(true); }}>{syncView.status === 'syncing' ? <LoaderCircle size={16} className="spin" /> : <Cloud size={16} />}<span>{({ disabled: '未同步', syncing: '同步中', synced: '已同步', pending: '待上传', offline: '离线', error: '同步异常', backup: '已下载' } as const)[syncView.status]}</span></button><span className={`save-status ${storageError ? 'error' : ''}`}><span />{storageError ? '保存异常' : '本地保存'}</span><button className="icon-button" aria-label="打开 AI 设置" onClick={() => setSettingsOpen(true)}><Settings2 size={18} /></button></div></header>
+      </div>
       {storageError && <div role="alert" className="storage-alert">{storageError}<button onClick={() => exportBackup()}>导出当前内容</button><button onClick={() => exportBackup(true)}>导出原始存储</button></div>}
       {notice && <div role="status" className="notice">{notice}<button className="icon-button" aria-label="关闭提示" onClick={() => setNotice('')}><X size={15} /></button></div>}
       {syncGate && <div className="sync-startup" role="status"><LoaderCircle className="spin" size={15} />正在检查云端日记，暂时只读。{allowOffline && <button className="text-button" onClick={releaseSyncGate}>继续离线编辑</button>}</div>}

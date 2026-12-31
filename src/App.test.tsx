@@ -22,6 +22,64 @@ it('creates a daily entry with a bilingual opening and autosaved draft', () => {
   fireEvent.change(screen.getByRole('textbox', { name: '你的回答' }), { target: { value: 'Today was lovely.' } });
   expect(localStorage.getItem('little-days.entries.v1')).toContain('Today was lovely.');
 });
+it('reveals the conversation header on upward scroll without reacting to small direction changes', () => {
+  vi.stubGlobal('scrollY', 0);
+  const { container } = render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: '记录今天' }));
+  const header = container.querySelector('.conversation-header') as HTMLDivElement;
+  const title = screen.getByRole('textbox', { name: '记录标题' });
+  expect(header.contains(title)).toBe(false);
+  expect(title.closest('.entry-page')).not.toBeNull();
+  const scrollTo = (y: number) => {
+    vi.stubGlobal('scrollY', y);
+    fireEvent.scroll(window);
+  };
+  scrollTo(20);
+  expect(header.classList.contains('is-hidden')).toBe(false);
+  scrollTo(24);
+  expect(header.classList.contains('is-hidden')).toBe(true);
+  expect(header.hasAttribute('inert')).toBe(true);
+  expect(title.closest('[inert]')).toBeNull();
+  expect(screen.getByRole('button', { name: '返回' })).toBeDefined();
+  scrollTo(100);
+  scrollTo(94);
+  expect(header.classList.contains('is-hidden')).toBe(true);
+  scrollTo(88);
+  expect(header.classList.contains('is-hidden')).toBe(false);
+  expect(header.hasAttribute('inert')).toBe(false);
+  scrollTo(110);
+  expect(header.classList.contains('is-hidden')).toBe(false);
+  scrollTo(112);
+  expect(header.classList.contains('is-hidden')).toBe(true);
+  scrollTo(5);
+  expect(header.classList.contains('is-hidden')).toBe(false);
+});
+it('restores the header when switching records and leaves the homepage outside scroll behavior', () => {
+  vi.stubGlobal('scrollY', 0);
+  const { container } = render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: '记录今天' }));
+  vi.stubGlobal('scrollY', 100);
+  fireEvent.scroll(window);
+  expect(container.querySelector('.conversation-header.is-hidden')).not.toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /拾起一段回忆/ }));
+  expect(container.querySelector('.conversation-header.is-hidden')).toBeNull();
+  vi.stubGlobal('scrollY', 150);
+  fireEvent.scroll(window);
+  expect(container.querySelector('.conversation-header.is-hidden')).not.toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '小日子首页' }));
+  vi.stubGlobal('scrollY', 200);
+  fireEvent.scroll(window);
+  expect(container.querySelector('.conversation-header')).toBeNull();
+});
+it('keeps focused header controls visible during scrolling', () => {
+  vi.stubGlobal('scrollY', 0);
+  const { container } = render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: '记录今天' }));
+  screen.getByRole('button', { name: '打开 AI 设置' }).focus();
+  vi.stubGlobal('scrollY', 100);
+  fireEvent.scroll(window);
+  expect(container.querySelector('.conversation-header.is-hidden')).toBeNull();
+});
 it('opens API settings with key opt-in disabled', () => {
   render(<App />);
   fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
@@ -75,7 +133,10 @@ it('uses saved memory preferences on the next daily chat and stops sending histo
   history.messages.push({ id: 'old-user', role: 'user', content: 'PRIVATE HISTORICAL ORIGINAL', english: 'PRIVATE HISTORICAL TRANSLATION' });
   saveEntries(localStorage, [history]);
   persistSettings(localStorage, { ...defaultSettings, rememberKeys: true, keys: { deepseek: 'test-key', minimax: '' } });
-  const fetcher = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) }, finish_reason: 'stop' }] })));
+  const fetcher = vi.fn().mockImplementation(async (_url, init) => {
+    const { correction_target: target } = JSON.parse(JSON.parse(init.body).messages[1].content);
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ ...result, target_message_id: target.message_id, source_text: target.source_text }) }, finish_reason: 'stop' }] }));
+  });
   vi.stubGlobal('fetch', fetcher);
   render(<App />);
   fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
@@ -104,6 +165,49 @@ function prepare() {
   render(<App />);
   fireEvent.click(screen.getByRole('button', { name: '记录今天' }));
 }
+
+it('keeps different answers bound to their own corrections and recovers from a previous-answer response', async () => {
+  const firstEnglish = 'We also conducted his annual review last year.';
+  const secondOriginal = 'He changed the team. He stayed in our team about 4 years, and changed to another team this year.';
+  const secondEnglish = 'He switched teams this year after about four years on our team.';
+  let previousTarget: { message_id: string; source_text: string };
+  let attempts = 0;
+  const fetcher = vi.fn(async (_url, init) => {
+    const payload = JSON.parse(JSON.parse(init.body).messages[1].content);
+    const target = payload.correction_target;
+    attempts += 1;
+    if (attempts === 1) previousTarget = target;
+    const echoed = attempts === 2 ? previousTarget : target;
+    const english = attempts <= 2 ? firstEnglish : secondEnglish;
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+      ...result, english, question: attempts <= 2 ? 'What changed this year?' : 'How did he find his new team?',
+      target_message_id: echoed.message_id, source_text: echoed.source_text,
+    }) }, finish_reason: 'stop' }] }));
+  });
+  vi.stubGlobal('fetch', fetcher);
+  prepare();
+  fireEvent.change(screen.getByRole('textbox', { name: '你的回答' }), { target: { value: 'We also did his annual review last year.' } });
+  fireEvent.click(screen.getByRole('button', { name: '发送回答' }));
+  await screen.findByText(firstEnglish);
+  fireEvent.change(screen.getByRole('textbox', { name: '你的回答' }), { target: { value: secondOriginal } });
+  fireEvent.click(screen.getByRole('button', { name: '发送回答' }));
+  await screen.findByText(/纠正内容与本次回答不匹配/);
+  const failed = JSON.parse(localStorage.getItem(ENTRIES_KEY)!)[0].messages;
+  expect(failed.at(-1).content).toBe(secondOriginal);
+  expect(failed.at(-1).english).toBeUndefined();
+  expect(failed.filter((m: { role: string }) => m.role === 'assistant')).toHaveLength(2);
+  expect(screen.getAllByText(firstEnglish)).toHaveLength(1);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button', { name: '重试本次请求' }));
+  await screen.findByText(secondEnglish);
+  const saved = JSON.parse(localStorage.getItem(ENTRIES_KEY)!)[0].messages.filter((m: { role: string }) => m.role === 'user');
+  expect(saved).toHaveLength(2);
+  expect(saved[0].english).toBe(firstEnglish);
+  expect(saved[1].english).toBe(secondEnglish);
+  expect(saved[1].content).toBe(secondOriginal);
+  expect(screen.getAllByText(firstEnglish)).toHaveLength(1);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
 
 it('recovers an unanswered message by editing and generating a follow-up', async () => {
   const request = vi.spyOn(ai, 'requestAI').mockRejectedValueOnce(new Error('网络失败')).mockResolvedValue(result);
