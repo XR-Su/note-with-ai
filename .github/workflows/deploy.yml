@@ -26,6 +26,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+        env:
+          VITE_SYNC_URL: ${{ vars.VITE_SYNC_URL || 'https://106.54.229.16/diary-sync' }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
