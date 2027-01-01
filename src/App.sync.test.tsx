@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import { createEntry, ENTRIES_KEY, saveEntries } from './journal';
@@ -14,6 +14,46 @@ function connected() {
   localStorage.setItem(SYNC_KEY, JSON.stringify({ token: `ld1_${'A'.repeat(43)}`, backend: 'x-data-center', version: 1, dirty: true, lastSyncedAt: '' }));
   return entry;
 }
+it('shows distinct desktop and mobile labels for connection failures', async () => {
+  connected();
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+  render(<App />);
+  const status = await screen.findByRole('button', { name: /云端同步：网络或服务连接异常/ });
+  expect(status.querySelector('.sync-label-desktop')?.textContent).toBe('网络或服务连接异常');
+  expect(status.querySelector('.sync-label-mobile')?.textContent).toBe('连接异常');
+  fireEvent.click(status);
+  expect(within(screen.getByRole('dialog')).getByRole('status').textContent).toContain('网络或服务连接异常');
+});
+it('shows the offline label without requesting the service', () => {
+  connected();
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher);
+  render(<App />);
+  const status = screen.getByRole('button', { name: /云端同步：网络已断开/ });
+  expect(status.querySelector('.sync-label-desktop')?.textContent).toBe('网络已断开');
+  expect(status.querySelector('.sync-label-mobile')?.textContent).toBe('已断网');
+  expect(fetcher).not.toHaveBeenCalled();
+});
+it('shows server errors as sync errors with a mobile label', async () => {
+  connected();
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503 })));
+  render(<App />);
+  const status = await screen.findByRole('button', { name: /云端同步：同步异常：同步服务返回错误（503）/ });
+  expect(status.querySelector('.sync-label-desktop')?.textContent).toBe('同步异常');
+  expect(status.querySelector('.sync-label-mobile')?.textContent).toBe('同步异常');
+});
+it('explains connection failures from history actions in sync settings', async () => {
+  connected();
+  const state = JSON.parse(localStorage.getItem(SYNC_KEY)!);
+  localStorage.setItem(SYNC_KEY, JSON.stringify({ ...state, dirty: false }));
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(new Response('{"version":1,"snapshot":{"version":1,"entries":[]}}'))
+    .mockRejectedValueOnce(new TypeError('Failed to fetch')));
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: /云端同步：云端与本地已同步/ }));
+  fireEvent.click(screen.getByRole('button', { name: '查看历史版本' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('网络或服务连接异常');
+});
 it('shows a hollow cloud while syncing and a solid synced cloud after downloading an update', async () => {
   connected();
   const state = JSON.parse(localStorage.getItem(SYNC_KEY)!);

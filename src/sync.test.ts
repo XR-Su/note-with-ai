@@ -20,6 +20,47 @@ function setup(remoteEntries?: Entry[], version = 1, dirty = true) {
     replace: value => { entries = value; }, changed: value => { view = value; } }, fetcher);
   return { service, fetcher, entries: () => entries, view: () => view };
 }
+it('distinguishes offline, connection, and server errors and recovers on retry', async () => {
+  const s = setup(undefined, 1, false);
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  await s.service.sync();
+  expect(s.view()).toMatchObject({ status: 'offline', message: expect.stringContaining('网络已断开') });
+  expect(s.fetcher).not.toHaveBeenCalled();
+
+  online.mockReturnValue(true);
+  s.fetcher.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  await s.service.sync();
+  expect(s.view()).toMatchObject({ status: 'connection', message: expect.stringContaining('网络或服务连接异常') });
+
+  s.fetcher.mockResolvedValueOnce(new Response('', { status: 503 }));
+  await s.service.sync();
+  expect(s.view()).toMatchObject({ status: 'error', message: expect.stringContaining('503') });
+  expect(s.entries()[0].draft).toBe('Local unsent diary');
+  await s.service.sync();
+  expect(s.view().status).toBe('synced');
+  s.service.dispose();
+});
+it('reports a timed out request as a connection problem', async () => {
+  vi.useFakeTimers();
+  const s = setup(undefined, 1, false);
+  s.fetcher.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+  }));
+  const pending = s.service.sync();
+  await vi.advanceTimersByTimeAsync(20000);
+  await pending;
+  expect(s.view()).toMatchObject({ status: 'connection', message: expect.stringContaining('连接超时') });
+  s.service.dispose();
+});
+it('classifies failed connections to an existing space without storing its token', async () => {
+  const fetcher = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+  let view!: SyncView;
+  const service = new DiarySync(localStorage, endpoint, { read: () => [], canWrite: () => true, canReplace: () => true, replace: () => {}, changed: value => { view = value; } }, fetcher);
+  await expect(service.connect(TOKEN)).rejects.toThrow('网络或服务连接异常');
+  expect(view.status).toBe('connection');
+  expect(readSync(localStorage)).toBeNull();
+  service.dispose();
+});
 it('preserves credentials and local changes without requests while sync is paused', async () => {
   vi.useFakeTimers();
   const entries = [createEntry([], 'daily')]; saveEntries(localStorage, entries);

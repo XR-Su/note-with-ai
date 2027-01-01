@@ -9,7 +9,7 @@ const TRANSACTION_KEY = 'little-days.sync-replacement.v1';
 export interface SyncBackup { id: string; date: string; entries: Entry[] }
 interface PendingWrite { action: 'create' | 'push'; operationId: string; expectedVersion: number; snapshot: DiarySnapshot; preserveToken?: boolean }
 export interface SyncState { token: string; version: number; dirty: boolean; lastSyncedAt: string; backend?: 'x-data-center'; pending?: PendingWrite }
-export type SyncStatus = 'disabled' | 'syncing' | 'synced' | 'pending' | 'offline' | 'error' | 'backup' | 'conflict';
+export type SyncStatus = 'disabled' | 'syncing' | 'synced' | 'pending' | 'offline' | 'connection' | 'error' | 'backup' | 'conflict';
 export interface MergeConflict { key: string; reason: 'changed' | 'deleted' | 'date'; local: Entry | null; cloud: Entry | null }
 export interface SyncConflictView { version: number; conflicts?: MergeConflict[]; baseAvailable?: boolean }
 export interface CloudHistory { version: number; date: string }
@@ -139,7 +139,7 @@ export class DiarySync {
       this.check();
       this.persist({ token, version: 0, dirty: true, lastSyncedAt: '', backend: 'x-data-center' });
       this.openConflict(remote.version);
-    } catch (error) { this.setStatus('error', (error as Error).message); throw error; }
+    } catch (error) { if (!this.disposed) this.setStatus(errorStatus(error), (error as Error).message); throw error; }
     finally { this.running = false; }
   }
   private openConflict(version: number) {
@@ -148,6 +148,7 @@ export class DiarySync {
     this.setStatus('conflict', '本地与云端有不同内容，请选择合并或覆盖');
   }
   private async requestJSON(token: string, body: object): Promise<unknown> {
+    if (!navigator.onLine) throw new SyncConnectionError('offline', '网络已断开，请检查网络连接后重试。');
     const controller = new AbortController();
     this.request = controller;
     const timeout = setTimeout(() => controller.abort(), 20000);
@@ -158,15 +159,20 @@ export class DiarySync {
         try { code = (await response.json() as { error: string }).error; } catch { /* Unknown conflicts still preserve local data. */ }
         throw new SyncConflict(code);
       }
-      if (response.status === 401 || response.status === 404) throw new Error('同步口令无效、空间或历史版本不存在，本地日记已保留。');
-      if (response.status === 413) throw new Error('日记文件过大，同步已暂停；请导出备份。');
-      if (!response.ok) throw new Error(`云同步暂时失败（${response.status}），本地日记已保留。`);
+      if (response.status === 401 || response.status === 404) throw new Error('同步异常：同步口令无效、空间或历史版本不存在，请检查口令或版本后重试。');
+      if (response.status === 413) throw new Error('同步异常：日记文件过大，同步已暂停；请导出备份。');
+      if (!response.ok) throw new Error(`同步异常：同步服务返回错误（${response.status}），请稍后重试。`);
       const raw = await response.text();
       if (new TextEncoder().encode(raw).byteLength > 16 * 1024 * 1024) throw new Error('云端响应过大，已停止处理。');
-      return JSON.parse(raw) as unknown;
+      try { return JSON.parse(raw) as unknown; }
+      catch { throw new Error('同步异常：同步服务响应格式无效，请稍后重试。'); }
     } catch (error) {
-      if (controller.signal.aborted) throw new Error('同步已取消或超时，本地内容已保留，稍后可重试。');
-      if (error instanceof TypeError) throw new Error('无法连接云同步服务，请检查网络；本地内容已保留。');
+      if (controller.signal.aborted || error instanceof TypeError) {
+        if (!navigator.onLine) throw new SyncConnectionError('offline', '网络已断开，请检查网络连接后重试。');
+        throw new SyncConnectionError('connection', controller.signal.aborted
+          ? '网络或服务连接异常：连接超时，请检查网络和同步服务后重试。'
+          : '网络或服务连接异常：无法连接同步服务，请检查网络、服务状态和浏览器连接限制后重试。');
+      }
       throw error;
     } finally { clearTimeout(timeout); if (this.request === controller) this.request = undefined; }
   }
@@ -238,7 +244,7 @@ export class DiarySync {
     if (!this.state.backend) { this.setStatus('pending', '旧同步空间需要先迁移'); return; }
     if (this.conflict) { this.setStatus('conflict', '请先选择合并或覆盖'); return; }
     if (this.running) { this.again = true; return; }
-    if (!navigator.onLine) { this.setStatus('offline', '离线，本地内容待联网同步'); return; }
+    if (!navigator.onLine) { this.setStatus('offline', '网络已断开，请检查网络连接后重试。'); return; }
     this.running = true;
     clearTimeout(this.timer);
     this.setStatus('syncing', '正在同步云端日记');
@@ -263,7 +269,7 @@ export class DiarySync {
       } else this.persist({ ...this.state, lastSyncedAt: new Date().toISOString() });
       this.setStatus(this.state.dirty ? 'pending' : 'synced', this.state.dirty ? '本地新修改待上传' : '云端与本地已同步');
       if (this.state.dirty) this.again = true;
-    } catch (error) { if (!this.disposed) this.setStatus(navigator.onLine ? 'error' : 'offline', (error as Error).message); }
+    } catch (error) { if (!this.disposed) this.setStatus(errorStatus(error), (error as Error).message); }
     finally {
       this.running = false;
       if (this.again && !this.disposed) { this.again = false; this.timer = setTimeout(() => { void this.sync(); }, 2000); }
@@ -369,3 +375,9 @@ export class DiarySync {
   dispose() { this.disposed = true; clearTimeout(this.timer); this.request?.abort(); }
 }
 class SyncConflict extends Error {}
+class SyncConnectionError extends Error {
+  constructor(readonly status: 'offline' | 'connection', message: string) { super(message); }
+}
+function errorStatus(error: unknown): 'offline' | 'connection' | 'error' {
+  return error instanceof SyncConnectionError ? error.status : 'error';
+}
