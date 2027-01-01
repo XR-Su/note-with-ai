@@ -15,6 +15,14 @@ it('renders a welcoming local-only bilingual diary with both modes', () => {
   expect(screen.getByRole('button', { name: '拾起回忆' })).toBeDefined();
   expect(screen.getAllByText(/只保存在/).length).toBeGreaterThan(0);
 });
+it('shows a warning in the top bar when local storage cannot be read', () => {
+  localStorage.setItem(ENTRIES_KEY, 'invalid json');
+  const { container } = render(<App />);
+  const warning = container.querySelector('.topbar .save-status');
+  expect(warning?.textContent).toBe('保存异常');
+  expect(warning?.querySelector('svg.lucide-circle-alert')).not.toBeNull();
+  expect(screen.getByRole('alert')).toBeDefined();
+});
 it('creates a daily entry with a bilingual opening and autosaved draft', () => {
   render(<App />);
   fireEvent.click(screen.getByRole('button', { name: '记录今天' }));

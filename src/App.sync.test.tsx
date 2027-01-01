@@ -14,6 +14,39 @@ function connected() {
   localStorage.setItem(SYNC_KEY, JSON.stringify({ token: `ld1_${'A'.repeat(43)}`, backend: 'x-data-center', version: 1, dirty: true, lastSyncedAt: '' }));
   return entry;
 }
+it('shows a hollow cloud while syncing and a solid synced cloud after downloading an update', async () => {
+  connected();
+  const state = JSON.parse(localStorage.getItem(SYNC_KEY)!);
+  localStorage.setItem(SYNC_KEY, JSON.stringify({ ...state, dirty: false }));
+  let resolve!: (r: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(r => { resolve = r; })));
+  const { container } = render(<App />);
+  const syncing = screen.getByRole('button', { name: /云端同步：正在同步/ });
+  expect(syncing.querySelector('svg')?.getAttribute('fill')).toBe('none');
+  expect(syncing.textContent).toBe('同步中');
+  expect(container.querySelector('.save-status')).toBeNull();
+  await act(async () => { resolve(new Response('{"version":2,"snapshot":{"version":1,"entries":[]}}')); });
+  const synced = await screen.findByRole('button', { name: /云端同步：云端更新已下载/ });
+  expect(synced.querySelector('svg')?.getAttribute('fill')).toBe('currentColor');
+  expect(synced.textContent).toBe('已同步');
+  fireEvent.click(synced);
+  expect(screen.getByRole('dialog')).toBeDefined();
+});
+it('switches from a solid synced cloud to a hollow cloud when an edit awaits upload', async () => {
+  connected();
+  vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+    const body = JSON.parse(String(init.body));
+    return new Response(JSON.stringify({ version: 1, snapshot: body.snapshot || { version: 1, entries: [] } }));
+  }));
+  render(<App />);
+  const synced = await screen.findByRole('button', { name: /云端同步：云端与本地已同步/ });
+  expect(synced.querySelector('svg')?.getAttribute('fill')).toBe('currentColor');
+  fireEvent.click(screen.getByRole('button', { name: '记录今天' }));
+  fireEvent.change(screen.getByRole('textbox', { name: '你的回答' }), { target: { value: 'A new draft' } });
+  const pending = screen.getByRole('button', { name: /云端同步：本地修改待上传/ });
+  expect(pending.querySelector('svg')?.getAttribute('fill')).toBe('none');
+  expect(pending.textContent).toBe('待上传');
+});
 it('shows a conflict and preserves local data when both sides have changed without AI calls', async () => {
   connected(); const requestAI = vi.spyOn(ai, 'requestAI');
   let resolve!: (r: Response) => void;
