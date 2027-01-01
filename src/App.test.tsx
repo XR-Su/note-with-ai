@@ -93,11 +93,58 @@ it('opens API settings with key opt-in disabled', () => {
   const footer = container.querySelector('.sidebar-footer') as HTMLElement;
   expect(within(footer).queryByRole('button', { name: 'AI 设置' })).toBeNull();
   expect(within(footer).queryByText('DeepSeek')).toBeNull();
-  expect(within(footer).getByRole('button', { name: '导出备份' })).toBeDefined();
-  expect(within(footer).getByRole('button', { name: '导入' })).toBeDefined();
+  expect(within(footer).queryByRole('button', { name: '导出备份' })).toBeNull();
+  expect(within(footer).queryByRole('button', { name: '导入' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
   expect(screen.getByRole('dialog')).toBeDefined();
   expect((screen.getByRole('checkbox', { name: /记住/ }) as HTMLInputElement).checked).toBe(false);
+});
+
+it('moves backups into settings and reports merged imports and invalid files inside the dialog', async () => {
+  const existing = createEntry([], 'daily');
+  const sameDay = { ...createEntry([], 'daily'), title: '不应覆盖' };
+  const memory = { ...createEntry([], 'memory'), title: '导入的回忆' };
+  saveEntries(localStorage, [existing]);
+  const { container } = render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
+  expect(screen.queryByRole('button', { name: '价格与效果' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '导入导出' }));
+  const dialog = screen.getByRole('dialog');
+  expect(within(dialog).getByRole('button', { name: '导出备份' })).toBeDefined();
+  expect(within(dialog).getByRole('button', { name: '导入备份' })).toBeDefined();
+  expect(within(dialog).queryByRole('button', { name: /保存设置/ })).toBeNull();
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+  const backup = new File(['backup'], 'backup.json', { type: 'application/json' });
+  backup.text = async () => JSON.stringify({ entries: [sameDay, memory] });
+  fireEvent.change(input, { target: { files: [backup] } });
+  expect(await within(dialog).findByText(/已导入 1 篇记录/)).toBeDefined();
+  expect(JSON.parse(localStorage.getItem(ENTRIES_KEY)!)).toEqual([existing, memory]);
+  const invalid = new File(['invalid'], 'invalid.json', { type: 'application/json' });
+  invalid.text = async () => 'invalid';
+  fireEvent.change(input, { target: { files: [invalid] } });
+  expect(await within(dialog).findByText('不是有效的 JSON 日记备份。')).toBeDefined();
+  expect(JSON.parse(localStorage.getItem(ENTRIES_KEY)!)).toEqual([existing, memory]);
+});
+
+it('exports a JSON backup from settings and opens the file picker for import', () => {
+  vi.useFakeTimers();
+  const createObjectURL = vi.fn(() => 'blob:backup');
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = createObjectURL;
+    static revokeObjectURL = vi.fn();
+  });
+  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const { container } = render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
+  fireEvent.click(screen.getByRole('button', { name: '导入导出' }));
+  fireEvent.click(screen.getByRole('button', { name: '导出备份' }));
+  expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+  expect(download).toHaveBeenCalledOnce();
+  const picker = vi.spyOn(container.querySelector('input[type="file"]') as HTMLInputElement, 'click');
+  fireEvent.click(screen.getByRole('button', { name: '导入备份' }));
+  expect(picker).toHaveBeenCalledOnce();
+  vi.runAllTimers();
+  vi.useRealTimers();
 });
 
 it('keeps both provider keys when switching, saving and reopening settings', () => {

@@ -1,5 +1,5 @@
 import { useDeferredValue, useEffect, useRef, useState } from 'react';
-import { ArrowDownToLine, ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, CircleAlert, CircleHelp, Clock3, Cloud, Feather, History, Leaf, LoaderCircle, Menu, MessageCircle, Pencil, Plus, Search, Send, Settings2, ShieldCheck, Sparkles, Sun, Trash2, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, CircleAlert, CircleHelp, Clock3, Cloud, Feather, History, Leaf, LoaderCircle, Menu, MessageCircle, Pencil, Plus, Search, Send, Settings2, ShieldCheck, Sparkles, Sun, Trash2, X } from 'lucide-react';
 import type { AIAction, Entry, Mode, Settings } from './types';
 import { archivedContext, createEntry, ENTRIES_KEY, localDate, mergeEntries, persistSettings, readEntries, readSettings, saveEntries } from './journal';
 import { providers, requestAI } from './ai';
@@ -30,13 +30,13 @@ export default function App() {
   const [storageError, setStorageError] = useState(initial.error);
   const [aiError, setAIError] = useState('');
   const [notice, setNotice] = useState('');
+  const [backupNotice, setBackupNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const operation = useRef<AbortController | null>(null);
   const [retry, setRetry] = useState<{ entryId: string; action: AIAction; messageId?: string } | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const deleteDialog = useRef<HTMLDialogElement>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const active = entries.find(e => e.id === activeId);
   const todaysEntry = entries.find(e => e.mode === 'daily' && e.date === localDate());
@@ -305,28 +305,30 @@ export default function App() {
     void runAI(next, next.messages.at(-1)?.id === messageId ? 'chat' : 'correct', messageId);
   }
 
-  function exportBackup(raw = false) {
+  function exportBackup(raw = false, fromSettings = false) {
     try {
       const content = raw ? localStorage.getItem(ENTRIES_KEY) || '[]' : JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), entries: entriesRef.current }, null, 2);
       const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url; link.download = `little-days-${localDate()}${raw ? '-raw' : ''}.json`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch { setNotice('无法导出，请检查浏览器文件下载及存储权限。'); }
+    } catch { (fromSettings ? setBackupNotice : setNotice)('无法导出，请检查浏览器文件下载及存储权限。'); }
   }
 
   async function importBackup(file?: File) {
     if (!file) return;
     try {
+      if (syncGateRef.current) throw new Error('正在检查云端更新，请稍后或选择继续离线编辑。');
       if (writeBlocked.current) throw new Error('当前存储读取异常，请先导出原始数据，解决顶部提示后再导入。');
+      if (!writeReady.current) throw new Error('正在准备浏览器写入权限，请稍后重试。');
       if (file.size > 20 * 1024 * 1024) throw new Error('备份文件超过 20 MB，请使用更小的备份。');
       const data = JSON.parse(await file.text());
+      if (syncGateRef.current || writeBlocked.current || !writeReady.current) throw new Error('当前无法写入本地日记，请处理页面提示后重试。');
       const merged = mergeEntries(entriesRef.current, Array.isArray(data) ? data : data.entries);
       const count = merged.length - entriesRef.current.length;
       commit(merged);
-      setNotice(`已导入 ${count} 篇记录；相同 ID 或同一天的已有日记不会被覆盖。`);
-    } catch (error) { setNotice(error instanceof SyntaxError ? '不是有效的 JSON 日记备份。' : (error as Error).message); }
-    if (fileInput.current) fileInput.current.value = '';
+      setBackupNotice(storageHealthy.current ? `已导入 ${count} 篇记录；相同 ID 或同一天的已有日记不会被覆盖。` : '导入内容暂时保留在页面中，但未能保存。请关闭设置并处理保存异常提示。');
+    } catch (error) { setBackupNotice(error instanceof SyntaxError ? '不是有效的 JSON 日记备份。' : (error as Error).message); }
   }
 
   function changeSettings(next: Settings) {
@@ -342,7 +344,7 @@ export default function App() {
     <div className="search-box"><Search size={15} /><input aria-label="搜索记录" placeholder="寻找某个小日子…" value={query} onChange={e => setQuery(e.target.value)} /></div>
     <div className="history-filters">{([['all', '全部'], ['daily', '日记'], ['memory', '回忆']] as const).map(([value, label]) => <button key={value} className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{label}</button>)}</div>
     <div className="history-list">{visibleEntries.length ? visibleEntries.map(e => <button key={e.id} className={`history-entry ${activeId === e.id ? 'active' : ''}`} onClick={() => navigate(e.id)}><span className={`entry-icon ${e.mode}`}>{e.mode === 'daily' ? <Sun size={16} /> : <History size={16} />}</span><span className="history-text"><strong>{e.title}</strong><small>{e.date.replaceAll('-', '.')}<span className={e.archived ? '' : 'in-progress'}>{e.archived ? '已归档' : '记录中'}</span></small></span></button>) : <div className="history-empty"><BookOpen size={24} strokeWidth={1.2} /><p>{query ? '没有找到这段故事' : '这里会慢慢装满你的故事'}</p><small>{query ? '试试其他关键词' : '从今天的一件小事开始吧'}</small></div>}</div>
-    <div className="sidebar-footer"><div className="backup-buttons"><button onClick={() => exportBackup()}><ArrowDownToLine size={14} />导出备份</button><button disabled={busy} onClick={() => fileInput.current?.click()}><Upload size={14} />导入</button></div><p><ShieldCheck size={13} />{syncView.token && !syncView.legacy && SYNC_ENDPOINT ? '本地保存 · 已配置云端同步' : '本地保存在这个浏览器'}</p></div>
+    <div className="sidebar-footer"><p><ShieldCheck size={13} />{syncView.token && !syncView.legacy && SYNC_ENDPOINT ? '本地保存 · 已配置云端同步' : '本地保存在这个浏览器'}</p></div>
   </>;
 
   return <div className="app-shell">
@@ -377,8 +379,7 @@ export default function App() {
       </div>}
       </fieldset>
     </main>
-    <input ref={fileInput} type="file" accept=".json,application/json" hidden onChange={e => void importBackup(e.target.files?.[0])} />
-    {settingsOpen && <SettingsDialog settings={settings} onSave={changeSettings} onClose={() => { setSettingsOpen(false); setSettingsTab('keys'); }} syncController={sync.current} syncView={syncView} initialTab={settingsTab} />}
+    {settingsOpen && <SettingsDialog settings={settings} onSave={changeSettings} onClose={() => { setSettingsOpen(false); setSettingsTab('keys'); setBackupNotice(''); }} syncController={sync.current} syncView={syncView} initialTab={settingsTab} onExport={() => { setBackupNotice(''); exportBackup(false, true); }} onImport={file => { setBackupNotice(''); void importBackup(file); }} importDisabled={busy || syncGate} backupNotice={backupNotice} />}
     <dialog ref={deleteDialog} className="delete-dialog" open={!!deleteId && !HTMLDialogElement.prototype.showModal} aria-labelledby="delete-title" onCancel={() => setDeleteId(null)}><h2 id="delete-title">删除这段故事？</h2><p>整篇对话和英文总结都会从浏览器中删除，无法撤销。你可以先导出备份。</p><div><button className="secondary" onClick={() => setDeleteId(null)}>再想想</button><button className="danger" onClick={() => { commit(entriesRef.current.filter(e => e.id !== deleteId)); if (activeId === deleteId) navigate(null); setDeleteId(null); }}>确认删除</button></div></dialog>
   </div>;
 }
