@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App';
 import * as ai from './ai';
 import { createEntry, defaultSettings, ENTRIES_KEY, persistSettings, readSettings, saveEntries } from './journal';
@@ -89,15 +89,20 @@ it('keeps focused header controls visible during scrolling', () => {
   expect(container.querySelector('.conversation-header.is-hidden')).toBeNull();
 });
 it('opens API settings with key opt-in disabled', () => {
-  render(<App />);
-  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
+  const { container } = render(<App />);
+  const footer = container.querySelector('.sidebar-footer') as HTMLElement;
+  expect(within(footer).queryByRole('button', { name: 'AI 设置' })).toBeNull();
+  expect(within(footer).queryByText('DeepSeek')).toBeNull();
+  expect(within(footer).getByRole('button', { name: '导出备份' })).toBeDefined();
+  expect(within(footer).getByRole('button', { name: '导入' })).toBeDefined();
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
   expect(screen.getByRole('dialog')).toBeDefined();
   expect((screen.getByRole('checkbox', { name: /记住/ }) as HTMLInputElement).checked).toBe(false);
 });
 
 it('keeps both provider keys when switching, saving and reopening settings', () => {
   render(<App />);
-  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
   fireEvent.change(screen.getByLabelText('DeepSeek API 密钥'), { target: { value: 'deepseek-test-key' } });
   expect(screen.queryByLabelText('MiniMax API 密钥')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /M MiniMax/ }));
@@ -106,7 +111,7 @@ it('keeps both provider keys when switching, saving and reopening settings', () 
   fireEvent.click(screen.getByRole('button', { name: /D DeepSeek/ }));
   expect((screen.getByLabelText('DeepSeek API 密钥') as HTMLInputElement).value).toBe('deepseek-test-key');
   fireEvent.click(screen.getByRole('button', { name: /保存设置/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
   expect((screen.getByLabelText('DeepSeek API 密钥') as HTMLInputElement).value).toBe('deepseek-test-key');
   fireEvent.click(screen.getByRole('button', { name: /M MiniMax/ }));
   expect((screen.getByLabelText('MiniMax API 密钥') as HTMLInputElement).value).toBe('minimax-test-key');
@@ -117,7 +122,7 @@ const result: AIResult = { english: 'I enjoyed a walk.', explanation: '使用过
 
 it('validates and persists the daily memory setting across reopening settings', () => {
   render(<App />);
-  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
   const input = screen.getByRole('spinbutton', { name: '日记记忆追溯天数' }) as HTMLInputElement;
   expect(input.value).toBe('0');
   expect(input.min).toBe('0');
@@ -130,7 +135,7 @@ it('validates and persists the daily memory setting across reopening settings', 
   fireEvent.change(input, { target: { value: '180' } });
   fireEvent.click(screen.getByRole('button', { name: /保存设置/ }));
   expect(readSettings(localStorage).memoryDays).toBe(180);
-  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
   expect((screen.getByRole('spinbutton', { name: '日记记忆追溯天数' }) as HTMLInputElement).value).toBe('180');
 });
 
@@ -147,7 +152,7 @@ it('uses saved memory preferences on the next daily chat and stops sending histo
   });
   vi.stubGlobal('fetch', fetcher);
   render(<App />);
-  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
   fireEvent.change(screen.getByRole('spinbutton', { name: '日记记忆追溯天数' }), { target: { value: '3' } });
   fireEvent.click(screen.getByRole('button', { name: /保存设置/ }));
   fireEvent.click(screen.getByRole('button', { name: '记录今天' }));
@@ -158,7 +163,7 @@ it('uses saved memory preferences on the next daily chat and stops sending histo
   const first = JSON.parse(JSON.parse(fetcher.mock.calls[0][1].body).messages[1].content);
   expect(first.archived_context).toEqual([{ date: history.date, title: history.title, summary: history.summary }]);
   expect(fetcher.mock.calls[0][1].body).not.toContain('PRIVATE HISTORICAL');
-  fireEvent.click(screen.getByRole('button', { name: 'AI 设置' }));
+  fireEvent.click(screen.getByRole('button', { name: '打开 AI 设置' }));
   fireEvent.change(screen.getByRole('spinbutton', { name: '日记记忆追溯天数' }), { target: { value: '0' } });
   fireEvent.click(screen.getByRole('button', { name: /保存设置/ }));
   fireEvent.change(screen.getByRole('textbox', { name: '你的回答' }), { target: { value: 'The weather was sunny.' } });
